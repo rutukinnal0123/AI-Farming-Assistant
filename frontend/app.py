@@ -459,15 +459,17 @@ with st.sidebar:
 
         st.divider()
 
-        st.radio(
+        selected_nav = st.radio(
             T["menu"],
             options=NAV_KEYS,
+            index=NAV_KEYS.index(st.session_state.nav_page) if st.session_state.nav_page in NAV_KEYS else 0,
             format_func=lambda k: T[f"nav_{k}"],
-            key="nav_page",
+            key=f"nav_radio_{st.session_state.ui_language}",
         )
+        st.session_state.nav_page = selected_nav
 
         st.divider()
-        if st.button(f"🚪 {T['logout']}", use_container_width=True):
+        if st.button(f"🚪 {T['logout']}", key="logout_btn", use_container_width=True):
             reset_session()
             st.rerun()
     else:
