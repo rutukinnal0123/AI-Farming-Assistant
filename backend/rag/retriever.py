@@ -1,54 +1,71 @@
+"""Lazy-loaded ChromaDB semantic retriever with local Hugging Face cache support."""
+
+import logging
+import sqlite3
 from pathlib import Path
 
-from langchain_chroma import Chroma
-from langchain_huggingface import HuggingFaceEmbeddings
+logger = logging.getLogger(__name__)
+
+EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
+CHROMA_DB_PATH = Path(__file__).resolve().parent / "chroma_db"
+
+_embedding_model = None
+_vector_db = None
 
 
-# ==========================================================
-# Embedding Model
-# ==========================================================
+def _load_embeddings():
+    global _embedding_model
+    if _embedding_model is not None:
+        return _embedding_model
 
-embedding_model = HuggingFaceEmbeddings(
-    model_name="BAAI/bge-small-en-v1.5"
-)
+    from langchain_huggingface import HuggingFaceEmbeddings
 
-
-# ==========================================================
-# Chroma Database
-# ==========================================================
-
-CHROMA_DB_PATH = Path(__file__).parent / "chroma_db"
-
-vector_db = Chroma(
-    persist_directory=str(CHROMA_DB_PATH),
-    embedding_function=embedding_model
-)
-
-print("✅ ChromaDB Loaded Successfully")
+    # Prefer cached local weights to avoid unnecessary network stalls at startup.
+    try:
+        _embedding_model = HuggingFaceEmbeddings(
+            model_name=EMBEDDING_MODEL,
+            model_kwargs={"local_files_only": True},
+        )
+    except Exception:
+        logger.info("HF embedding cache miss for %s; downloading model...", EMBEDDING_MODEL)
+        _embedding_model = HuggingFaceEmbeddings(model_name=EMBEDDING_MODEL)
+    return _embedding_model
 
 
-# ==========================================================
-# Retrieve Documents
-# ==========================================================
+def get_vector_db():
+    global _vector_db
+    if _vector_db is not None:
+        return _vector_db
 
-def retrieve_documents(
-    question: str,
-    k: int = 5,
-    threshold: float = 0.55
-):
+    sqlite_file = CHROMA_DB_PATH / "chroma.sqlite3"
+    if not sqlite_file.exists():
+        logger.warning("ChromaDB not found at %s; RAG retrieval disabled.", CHROMA_DB_PATH)
+        return None
 
-    results = vector_db.similarity_search_with_relevance_scores(
-        question,
-        k=k
+    from langchain_chroma import Chroma
+
+    embeddings = _load_embeddings()
+    _vector_db = Chroma(
+        persist_directory=str(CHROMA_DB_PATH),
+        embedding_function=embeddings,
     )
+    return _vector_db
 
-    good_docs = []
 
-    for doc, score in results:
+def count_indexed_chunks() -> int:
+    """Count persisted chunks directly from ChromaDB SQLite without loading HF weights."""
+    sqlite_file = CHROMA_DB_PATH / "chroma.sqlite3"
+    if not sqlite_file.exists():
+        return 0
+    with sqlite3.connect(str(sqlite_file)) as conn:
+        row = conn.execute("SELECT COUNT(*) FROM embeddings").fetchone()
+        return int(row[0]) if row else 0
 
-        if score >= threshold:
 
-            good_docs.append(doc)
+def retrieve_documents(question: str, k: int = 5, threshold: float = 0.55):
+    vector_db = get_vector_db()
+    if vector_db is None or not question.strip():
+        return []
 
-    return good_docs
-
+    results = vector_db.similarity_search_with_relevance_scores(question, k=k)
+    return [doc for doc, score in results if score >= threshold]

@@ -1,44 +1,35 @@
-from deep_translator import GoogleTranslator
-from langdetect import detect
+"""Lightweight language detection without brittle third-party HTTP translators.
+
+Malayalam and English generation is handled natively by the Gemini LLM prompt,
+eliminating `deep-translator` HTTP 429 rate-limit failures.
+"""
+
+import re
+
+_MALAYALAM_RANGE_RE = re.compile(r"[\u0D00-\u0D7F]")
 
 
-# ==========================================================
-# Detect Language
-# ==========================================================
+def detect_language(text: str) -> str:
+    """Detect whether text is primarily Malayalam or English using Unicode script checks."""
+    if not text or not text.strip():
+        return "English"
 
-def detect_language(text: str):
+    if _MALAYALAM_RANGE_RE.search(text):
+        return "Malayalam"
 
     try:
-        lang = detect(text)
+        from langdetect import detect
 
-        if lang == "ml":
+        if detect(text) == "ml":
             return "Malayalam"
+    except Exception:
+        pass
 
-        return "English"
-
-    except:
-        return "English"
-
-
-# ==========================================================
-# Malayalam -> English
-# ==========================================================
-
-def translate_to_english(text: str):
-
-    return GoogleTranslator(
-        source="ml",
-        target="en"
-    ).translate(text)
+    return "English"
 
 
-# ==========================================================
-# English -> Malayalam
-# ==========================================================
-
-def translate_to_malayalam(text: str):
-
-    return GoogleTranslator(
-        source="en",
-        target="ml"
-    ).translate(text)
+def normalize_language(language: str | None) -> str:
+    """Normalize language aliases to 'Malayalam' or 'English'."""
+    if language and language.strip().lower() in {"ml", "malayalam", "മലയാളം"}:
+        return "Malayalam"
+    return "English"

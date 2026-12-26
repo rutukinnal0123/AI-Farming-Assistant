@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.venv/
+venv/
+
+# Secrets & local runtime DB
+.env
+backend/.env
+backend/farmer.db
+backend/farmer.db-*
+
+# OS / IDE
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

@@ -1,406 +1,182 @@
 from datetime import date
+import os
+from pathlib import Path
 import shutil
 import tempfile
+from typing import Optional
 
-from fastapi import (
-    APIRouter,
-    Depends,
-    UploadFile,
-    File,
-)
+from fastapi import APIRouter, Depends, File, Form, HTTPException, UploadFile
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 import crud
 import schemas
-
 from database import SessionLocal
 from security import get_current_farmer
-
-from services.ai_service import ask_ai
 from services.activity_service import detect_activity
-from services.translation_service import (
-    detect_language,
-    translate_to_english,
-    translate_to_malayalam,
-)
+from services.ai_service import ask_ai
+from services.translation_service import detect_language
+from services.voice_service import SUPPORTED_AUDIO_MIME, speech_to_text, text_to_speech_base64
 
-from services.voice_service import (
-    speech_to_text,
-    text_to_speech,
-)
+router = APIRouter(prefix="/chat", tags=["AI Chat"])
 
-
-# ==========================================================
-# Router
-# ==========================================================
-
-router = APIRouter(
-    prefix="/chat",
-    tags=["AI Chat"]
-)
-
-
-# ==========================================================
-# Database Dependency
-# ==========================================================
 
 def get_db():
-
     db = SessionLocal()
-
     try:
         yield db
-
     finally:
         db.close()
 
 
-# ==========================================================
-# Request Model
-# ==========================================================
-
 class ChatRequest(BaseModel):
-
     message: str
+    farm_id: Optional[int] = None
 
-# ==========================================================
-# Text Chat API
-# ==========================================================
+
+def _resolve_active_farm(db: Session, farmer_id: int, farm_id: Optional[int]):
+    if farm_id is not None:
+        farm = crud.get_farm(db, farm_id)
+        if not farm or farm.farmer_id != farmer_id:
+            raise HTTPException(status_code=404, detail="Farm not found for this farmer.")
+        return farm
+    farms = crud.get_farmer_farms(db, farmer_id)
+    return farms[0] if farms else None
+
+
+def _log_detected_activity(db: Session, farm, message: str):
+    if not farm:
+        return
+    activity = detect_activity(message)
+    if activity:
+        crud.create_activity(
+            db,
+            schemas.ActivityCreate(
+                farm_id=farm.id,
+                activity_type=activity["activity_type"],
+                description=activity["description"],
+                quantity=None,
+                unit=None,
+                activity_date=date.today(),
+            ),
+        )
+
 
 @router.post("/")
 def chat(
     request: ChatRequest,
     current_farmer=Depends(get_current_farmer),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
+    farm = _resolve_active_farm(db, current_farmer.id, request.farm_id)
+    activities = crud.get_farm_activities(db, farm.id) if farm else []
+    reminders = crud.get_farm_reminders(db, farm.id) if farm else []
 
-    # -------------------------------------------------
-    # Get Farmer Farm
-    # -------------------------------------------------
+    _log_detected_activity(db, farm, request.message)
 
-    farms = crud.get_farmer_farms(
-        db,
-        current_farmer.id
-    )
+    detected_lang = detect_language(request.message)
+    response_lang = detected_lang if detected_lang == "Malayalam" else (current_farmer.language or "English")
 
-    farm = farms[0] if farms else None
-
-    # -------------------------------------------------
-    # Activities
-    # -------------------------------------------------
-
-    activities = []
-
-    if farm:
-
-        activities = crud.get_farm_activities(
-            db,
-            farm.id
+    try:
+        answer = ask_ai(
+            question=request.message,
+            farmer=current_farmer,
+            farm=farm,
+            activities=activities,
+            reminders=reminders,
+            response_language=response_lang,
         )
-
-    # -------------------------------------------------
-    # Reminders
-    # -------------------------------------------------
-
-    reminders = []
-
-    if farm:
-
-        reminders = crud.get_farm_reminders(
-            db,
-            farm.id
-        )
-
-    # -------------------------------------------------
-    # Detect Farming Activity
-    # -------------------------------------------------
-
-    activity = detect_activity(
-        request.message
-    )
-
-    if activity and farm:
-
-        activity_data = schemas.ActivityCreate(
-
-            farm_id=farm.id,
-
-            activity_type=activity["activity_type"],
-
-            description=activity["description"],
-
-            quantity=None,
-
-            unit=None,
-
-            activity_date=date.today()
-
-        )
-
-        crud.create_activity(
-            db,
-            activity_data
-        )
-
-    # -------------------------------------------------
-    # Detect Language
-    # -------------------------------------------------
-
-    language = detect_language(
-        request.message
-    )
-
-    if language.lower() == "malayalam":
-
-        ai_question = translate_to_english(
-            request.message
-        )
-
-    else:
-
-        ai_question = request.message
-
-    # -------------------------------------------------
-    # Ask AI
-    # -------------------------------------------------
-
-    answer = ask_ai(
-
-        question=ai_question,
-
-        farmer=current_farmer,
-
-        farm=farm,
-
-        activities=activities,
-
-        reminders=reminders
-
-    )
-
-    # -------------------------------------------------
-    # Translate Response
-    # -------------------------------------------------
-
-    if language.lower() == "malayalam":
-
-        answer = translate_to_malayalam(
-            answer
-        )
-
-    # -------------------------------------------------
-    # Save Chat
-    # -------------------------------------------------
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"AI service unavailable: {exc}")
 
     crud.save_chat(
-
         db,
-
         schemas.ChatHistoryCreate(
-
             farmer_id=current_farmer.id,
-
             question=request.message,
-
-            answer=answer
-
-        )
-
+            answer=answer,
+        ),
     )
 
-    # -------------------------------------------------
-    # Return
-    # -------------------------------------------------
-
     return {
-
-        "answer": answer
-
+        "answer": answer,
+        "language": response_lang,
     }
 
-# ==========================================================
-# Voice Chat API
-# ==========================================================
 
 @router.post("/voice")
 def voice_chat(
     audio: UploadFile = File(...),
+    farm_id: Optional[int] = Form(default=None),
     current_farmer=Depends(get_current_farmer),
-    db: Session = Depends(get_db)
+    db: Session = Depends(get_db),
 ):
+    suffix = Path(audio.filename or "recording.wav").suffix.lower() or ".wav"
+    if suffix not in SUPPORTED_AUDIO_MIME:
+        suffix = ".wav"
 
-    # -------------------------------------------------
-    # Save uploaded audio
-    # -------------------------------------------------
-
-    temp_audio = tempfile.NamedTemporaryFile(
-        delete=False,
-        suffix=".wav"
-    )
-
-    shutil.copyfileobj(
-        audio.file,
-        temp_audio
-    )
-
-    temp_audio.close()
-
-    # -------------------------------------------------
-    # Speech -> Text
-    # -------------------------------------------------
-
-    question = speech_to_text(
-        temp_audio.name
-    )
-
-    # -------------------------------------------------
-    # Detect Language
-    # -------------------------------------------------
-
-    language = detect_language(question)
-
-    if language.lower() == "malayalam":
-        ai_question = translate_to_english(question)
-    else:
-        ai_question = question
-
-    # -------------------------------------------------
-    # Get Farmer Farm
-    # -------------------------------------------------
-
-    farms = crud.get_farmer_farms(
-        db,
-        current_farmer.id
-    )
-
-    farm = farms[0] if farms else None
-
-    activities = []
-
-    reminders = []
-
-    if farm:
-
-        activities = crud.get_farm_activities(
-            db,
-            farm.id
-        )
-
-        reminders = crud.get_farm_reminders(
-            db,
-            farm.id
-        )
-
-    # -------------------------------------------------
-    # Detect Farming Activity
-    # -------------------------------------------------
-
-    activity = detect_activity(question)
-
-    if activity and farm:
-
-        activity_data = schemas.ActivityCreate(
-
-            farm_id=farm.id,
-
-            activity_type=activity["activity_type"],
-
-            description=activity["description"],
-
-            quantity=None,
-
-            unit=None,
-
-            activity_date=date.today()
-
-        )
-
-        crud.create_activity(
-            db,
-            activity_data
-        )
-
-    # -------------------------------------------------
-    # Ask AI
-    # -------------------------------------------------
-
-    answer = ask_ai(
-
-        question=ai_question,
-
-        farmer=current_farmer,
-
-        farm=farm,
-
-        activities=activities,
-
-        reminders=reminders
-
-    )
-
-    # -------------------------------------------------
-    # Translate Answer
-    # -------------------------------------------------
-
-    if language.lower() == "malayalam":
-
-        answer = translate_to_malayalam(answer)
-
-    # -------------------------------------------------
-    # Text -> Speech
-    # -------------------------------------------------
-
-    if language.lower() == "malayalam":
-        audio_path = text_to_speech(
-            answer,
-            language="ml"
-        )
-    else:
-        audio_path = text_to_speech(
-            answer,
-            language="en"
-        )
-
-    # -------------------------------------------------
-    # Save Chat
-    # -------------------------------------------------
-
-    crud.save_chat(
-
-        db,
-
-        schemas.ChatHistoryCreate(
-
-            farmer_id=current_farmer.id,
-
-            question=question,
-
-            answer=answer
-
-        )
-
-    )
-
-    # -------------------------------------------------
-    # Delete Temporary Audio
-    # -------------------------------------------------
-
+    temp_audio_path = None
     try:
-        temp_audio.close()
-    except:
-        pass
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as temp_audio:
+            shutil.copyfileobj(audio.file, temp_audio)
+            temp_audio_path = temp_audio.name
 
-    # -------------------------------------------------
-    # Return
-    # -------------------------------------------------
+        question, stt_engine = speech_to_text(temp_audio_path, mime_type=audio.content_type)
+        if not question.strip():
+            return {
+                "question": "",
+                "answer": "",
+                "audio_base64": "",
+                "stt_engine": stt_engine,
+            }
 
-    return {
+        detected_lang = detect_language(question)
+        response_lang = detected_lang if detected_lang == "Malayalam" else (current_farmer.language or "English")
 
-        "question": question,
+        farm = _resolve_active_farm(db, current_farmer.id, farm_id)
+        activities = crud.get_farm_activities(db, farm.id) if farm else []
+        reminders = crud.get_farm_reminders(db, farm.id) if farm else []
 
-        "answer": answer,
+        _log_detected_activity(db, farm, question)
 
-        "audio_file": audio_path
+        answer = ask_ai(
+            question=question,
+            farmer=current_farmer,
+            farm=farm,
+            activities=activities,
+            reminders=reminders,
+            response_language=response_lang,
+        )
 
-    }
+        tts_lang = "ml" if response_lang == "Malayalam" else "en"
+        try:
+            audio_base64 = text_to_speech_base64(answer, language=tts_lang)
+        except Exception:
+            audio_base64 = ""
+
+        crud.save_chat(
+            db,
+            schemas.ChatHistoryCreate(
+                farmer_id=current_farmer.id,
+                question=question,
+                answer=answer,
+            ),
+        )
+
+        return {
+            "question": question,
+            "answer": answer,
+            "audio_base64": audio_base64,
+            "language": response_lang,
+            "stt_engine": stt_engine,
+        }
+    except HTTPException:
+        raise
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=f"Voice processing unavailable: {exc}")
+    finally:
+        if temp_audio_path and os.path.exists(temp_audio_path):
+            try:
+                os.remove(temp_audio_path)
+            except OSError:
+                pass

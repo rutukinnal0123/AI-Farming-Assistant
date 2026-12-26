@@ -1,7 +1,7 @@
 from datetime import date, datetime
 from typing import Optional
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 
 
 # ============================================================
@@ -22,6 +22,8 @@ class FarmerCreate(FarmerBase):
 
 
 class FarmerResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     name: str
     phone: str
@@ -30,8 +32,6 @@ class FarmerResponse(BaseModel):
     language: str
     created_at: datetime
 
-    class Config:
-        from_attributes = True
 
 # ============================================================
 # FARM
@@ -48,7 +48,20 @@ class FarmCreate(BaseModel):
     longitude: Optional[float] = None
 
 
+class FarmUpdate(BaseModel):
+    farm_name: Optional[str] = None
+    crop: Optional[str] = None
+    crop_stage: Optional[str] = None
+    land_size: Optional[float] = None
+    soil_type: Optional[str] = None
+    irrigation: Optional[str] = None
+    latitude: Optional[float] = None
+    longitude: Optional[float] = None
+
+
 class FarmResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     farmer_id: int
     farm_name: str
@@ -60,9 +73,6 @@ class FarmResponse(BaseModel):
     latitude: Optional[float]
     longitude: Optional[float]
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 # ============================================================
@@ -83,11 +93,10 @@ class ActivityCreate(ActivityBase):
 
 
 class ActivityResponse(ActivityBase):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 # ============================================================
@@ -106,12 +115,18 @@ class ReminderCreate(ReminderBase):
     pass
 
 
+class ReminderUpdate(BaseModel):
+    title: Optional[str] = None
+    message: Optional[str] = None
+    due_date: Optional[date] = None
+    status: Optional[str] = None
+
+
 class ReminderResponse(ReminderBase):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     created_at: datetime
-
-    class Config:
-        from_attributes = True
 
 
 # ============================================================
@@ -129,8 +144,7 @@ class ChatHistoryCreate(ChatHistoryBase):
 
 
 class ChatHistoryResponse(ChatHistoryBase):
+    model_config = ConfigDict(from_attributes=True)
+
     id: int
     created_at: datetime
-
-    class Config:
-        from_attributes = True

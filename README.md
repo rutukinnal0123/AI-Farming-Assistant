@@ -1,262 +1,114 @@
-# AI Farming Assistant
+# AI Farming Assistant (AgriMitra) — Multimodal RAG Advisory Platform
 
-AI Farming Assistant is an AI-powered web application that provides personalized agricultural guidance to farmers. The system combines Google Gemini with Retrieval-Augmented Generation (RAG) to generate context-aware recommendations using farmer information, agricultural documents, farming history, and real-time weather conditions.
-
-The application enables farmers to interact through text or voice, manage multiple farms, track farming activities, and receive personalized recommendations to support better farming decisions.
+An AI-powered bilingual (**English & Malayalam**) agricultural advisory web app built with **FastAPI**, **Streamlit**, **ChromaDB**, **Google Gemini 2.5 Flash**, **Hugging Face Embeddings (`BAAI/bge-small-en-v1.5`)**, **SQLAlchemy** (PostgreSQL / Supabase with automatic SQLite fallback), and **JWT authentication**.
 
 ---
 
-# Problem Statement
+## Key Features
 
-Farmers often rely on generic agricultural recommendations that do not consider their individual farming conditions such as crop type, soil type, irrigation method, farm location, previous farming activities, or current weather conditions. This makes decision-making difficult and may reduce productivity.
-
-AI Farming Assistant addresses this problem by providing personalized recommendations using Generative AI and a domain-specific agricultural knowledge base.
-
----
-
-# Features
-
-### Farmer Management
-
-* Secure farmer registration and login
-* User authentication using JWT
-* Manage farmer profile information
-
-### Farm Management
-
-* Register and manage multiple farms
-* Store crop details
-* Store soil type
-* Store irrigation method
-* Store farm location and land information
-
-### AI Chat Assistant
-
-* Conversational farming assistant powered by Google Gemini 1.5 Flash
-* Personalized responses based on farmer profile
-* Context-aware recommendations using Retrieval-Augmented Generation (RAG)
-
-### Voice Interaction
-
-* Speech-to-Text for voice input
-* Text-to-Speech for AI responses
-
-### Activity Tracking
-
-* Record farming activities
-* Maintain activity history
-* Generate recommendations using previous farming activities
-
-### Chat History
-
-* Store and retrieve previous conversations
-
-### Weather Integration
-
-* Fetch real-time weather information
-* Include weather conditions while generating farming recommendations
-
-### Retrieval-Augmented Generation (RAG)
-
-* Load agricultural reference documents
-* Split documents into semantic chunks
-* Generate embeddings using Hugging Face Embeddings
-* Store embeddings in ChromaDB
-* Retrieve relevant document chunks using semantic search
-* Generate responses using retrieved knowledge and farmer-specific context
+- **Grounded RAG Knowledge Base (`2,812` chunks):**
+  - Indexes **13 Kerala agricultural PDF publications** (**1,067 unique pages** covering crops, pests, NPK/nutrient management, irrigation, organic farming, and problematic soils) in `backend/rag/chroma_db/`.
+  - Embeddings use `BAAI/bge-small-en-v1.5` (lazy-loaded with local-cache-first retry so startup avoids unnecessary network stalls).
+  - Retrieved context is **hard-capped at `6,000` characters** and prompted to return concise **`<150`-word** actionable advice with exact dosages (`g/ml/kg`) where supported by the documents.
+- **Multimodal Voice Interaction (No Top-Level Whisper Freeze):**
+  - **Primary STT:** Gemini Multimodal Audio transcription (`.wav`, `.mp3`, `.m4a`, `.ogg`, `.webm`) via Streamlit `st.audio_input` or file upload.
+  - **Offline Fallback:** Lazy-loaded local CPU Whisper `base` only if Gemini STT is unavailable.
+  - **TTS:** In-memory **Base64 MP3** (`audio_base64`) returned directly to the Streamlit frontend (matching `frontend/app.py`).
+- **Native Bilingual Support (No `deep-translator`):**
+  - Removed brittle `deep-translator` HTTP calls (which suffered HTTP 429 crashes).
+  - Uses lightweight Malayalam Unicode script detection (`\u0D00-\u0D7F`) + native Gemini Malayalam/English generation, paired with a full bilingual Streamlit UI.
+- **Database Reliability & Security:**
+  - `backend/database.py` probes `DATABASE_URL` (PostgreSQL/Supabase) with a **3-second timeout** and automatically falls back to local **SQLite** if unset or unreachable.
+  - `backend/security.py` reads `SECRET_KEY` from the environment (ephemeral random key fallback for local dev only).
+  - JWT-scoped ownership checks across **multi-farm CRUD** (`POST/GET/PUT/DELETE /farms`), **activities**, **reminders** (`POST/GET/PUT/DELETE /reminders`), and newest-first **chat history**.
+- **Live Weather Integration:**
+  - Exposes `GET /weather/{district}` (OpenWeatherMap) and fuses weather context (temperature, humidity, rainfall status) into advisory prompts.
+- **Optional CNN Disease Detection Module:**
+  - `backend/cnn/routes.py` is safely mounted when TensorFlow/Keras dependencies are installed (model weights are tracked via Git LFS).
 
 ---
 
-# Technology Stack
-
-| Component            | Technology                                       |
-| -------------------- | ------------------------------------------------ |
-| Frontend             | Streamlit                                        |
-| Backend              | FastAPI                                          |
-| Programming Language | Python                                           |
-| Database             | Supabase                                         |
-| Authentication       | JWT                                              |
-| AI Framework         | LangChain                                        |
-| Large Language Model | Google Gemini 1.5 Flash                          |
-| Embedding Model      | Hugging Face Embeddings (BAAI/bge-small-en-v1.5) |
-| Vector Database      | ChromaDB                                         |
-| AI Technique         | Retrieval-Augmented Generation (RAG)             |
-| APIs                 | Gemini API, Weather API                          |
-| Voice Processing     | Speech-to-Text, Text-to-Speech                   |
-
----
-
-# System Architecture
-
-```text
-                        Farmer
-                           │
-                           ▼
-                  Streamlit Frontend
-                           │
-                Text Input / Voice Input
-                           │
-                           ▼
-                    FastAPI Backend
-                           │
-        ┌──────────────────┼──────────────────┐
-        │                  │                  │
-        ▼                  ▼                  ▼
-    Supabase          Weather API      Speech-to-Text
-        │
-        ▼
- Farmer Profile
- Farm Details
- Activity History
- Chat History
-        │
-        ▼
-          RAG Pipeline (LangChain)
-                  │
-      Agricultural PDF Documents
-                  │
-             Text Chunking
-                  │
-        Hugging Face Embeddings
-                  │
-              ChromaDB
-                  │
-          Semantic Retrieval
-                  │
-                  ▼
-         Google Gemini 1.5 Flash
-                  │
-                  ▼
-      Personalized Recommendation
-                  │
-                  ▼
-            Text-to-Speech
-                  │
-                  ▼
-                Farmer
-```
-
----
-
-# Project Structure
+## Project Structure
 
 ```text
 AI-Farming-Assistant/
-│
 ├── backend/
-│   ├── services/
-│   ├── app.py
-│   ├── auth.py
-│   ├── chat.py
-│   ├── crud.py
-│   ├── database.py
-│   ├── farmer.db
-│   ├── models.py
-│   ├── requirements.txt
-│   ├── schemas.py
-│   ├── security.py
-│   └── __init__.py
-│
-├── frontend/
-│   ├── app.py
-│   └── ...
-│
-├── rag/
-│   ├── backend/
-│   ├── documents/
-│   │   ├── 1.pdf
-│   │   ├── Beginner vegetable garden.pdf
-│   │   ├── Coconut Main Field.pdf
-│   │   ├── Coconut Planting Seasons and Climate.pdf
-│   │   ├── Coconut Processing.pdf
-│   │   ├── Harvest and Post Harvest.pdf
-│   │   ├── Irrigation Management.pdf
-│   │   ├── Nutrient Management.pdf
-│   │   ├── Organic farming.pdf
-│   │   ├── Pest and Disease Management.pdf
-│   │   ├── Problematic-Soils-and-Their-Management.pdf
-│   │   ├── Kerala Agriculture University.pdf
-│   │   └── Vegetable Garden.pdf
-│   │
+│   ├── app.py                      # FastAPI app, /health, /weather/{district}, JWT-scoped CRUD
+│   ├── auth.py                     # /auth/login JWT endpoint
+│   ├── chat.py                     # /chat/ and /chat/voice (farm_id aware, audio_base64)
+│   ├── crud.py                     # Farmer, Farm, Activity, Reminder, ChatHistory CRUD
+│   ├── database.py                 # PostgreSQL/Supabase + 3s timeout SQLite fallback
+│   ├── models.py                   # SQLAlchemy ORM models
+│   ├── schemas.py                  # Pydantic v2 schemas
+│   ├── security.py                 # bcrypt hashing + env-driven JWT auth
+│   ├── requirements.txt            # Full backend/frontend dependencies
+│   ├── documents/                  # 13 Kerala agricultural reference PDFs (1,067 pages)
 │   ├── rag/
-│   │   ├── chroma.sqlite3
-│   │   ├── embeddings.py
-│   │   └── retriever.py
-│
-├── README.md
-└── __notebook_source__.ipynb
+│   │   ├── chroma_db/              # Persisted ChromaDB vector store (2,812 indexed chunks)
+│   │   ├── embeddings.py           # Reproducible PDF -> ChromaDB ingestion script
+│   │   └── retriever.py            # Lazy local-cache-first retriever + chunk counter
+│   ├── services/
+│   │   ├── activity_service.py     # Keyword farming activity auto-logger
+│   │   ├── ai_service.py           # Gemini 2.5 Flash advisory (6,000-char cap, <150 words)
+│   │   ├── translation_service.py  # Native script language detection (no deep-translator)
+│   │   ├── voice_service.py        # Gemini Audio STT + lazy Whisper fallback + Base64 TTS
+│   │   └── weather_service.py      # OpenWeatherMap client
+│   └── cnn/                        # Optional EfficientNetB3 disease classifier (Git LFS)
+├── frontend/
+│   └── app.py                      # Full bilingual English/Malayalam Streamlit UI
+├── Diagrams/                       # Architecture & UML diagrams
+├── tests/
+│   └── test_backend.py             # Automated Pytest verification suite (9/9 passing)
+└── README.md
 ```
 
 ---
 
-# Working Flow
+## Verification & Limitations
 
-1. The farmer logs into the application.
-2. The farmer registers one or more farms and provides farm details.
-3. The farmer interacts with the assistant using text or voice.
-4. FastAPI retrieves the farmer profile, farm information, activity history, and weather information.
-5. The RAG pipeline retrieves relevant agricultural information from the knowledge base using semantic search.
-6. Retrieved document context, farmer information, weather data, and the user's query are combined into a prompt.
-7. Google Gemini 1.5 Flash generates a personalized response.
-8. The conversation is stored in chat history.
-9. The response is displayed in the Streamlit application and can also be converted to speech.
+- **Verified via `pytest tests/test_backend.py -v` (`9/9` passed):**
+  - Zero `deep-translator` references; Malayalam/English script detection verified.
+  - RAG context cap (`<= 6,000` chars) and prompt rules (`<150` words, `g/ml/kg`, native language) verified.
+  - Persisted ChromaDB verified at **`2,812` chunks** across `13` PDFs (`1,067` unique pages).
+  - SQLite fallback verified when `DATABASE_URL` is unset.
+  - Gemini STT primary path, lazy Whisper offline fallback, and Base64 TTS verified (mocked API calls).
+  - FastAPI routes verified against `frontend/app.py` contract (`/weather/{district}`, `audio_base64`, `farm_id`, full farm/reminder CRUD).
+- **Limitations:**
+  - Static 13-PDF Kerala corpus (`2,812` chunks) lacks automated RAG evaluation benchmarks (`Recall@k`, `MRR`, `RAGAS`), IoT soil sensor integration, and live market prices.
+  - End-to-end cloud voice latency depends on network speed and Gemini API response time (formal wall-clock latency benchmarks against local Whisper are not committed in this repo).
 
 ---
 
-Installation
-1. Clone the repository
-git clone https://github.com/your-username/AI-Farming-Assistant.git
+## How to Run
 
+### 1. Clone & Install
+```bash
+git clone https://github.com/rutukinnal0123/AI-Farming-Assistant.git
 cd AI-Farming-Assistant
-2. Install dependencies
 pip install -r backend/requirements.txt
-3. Configure environment variables
+```
 
-Create a .env file inside the backend directory and add your credentials.
+### 2. Configure `backend/.env`
+```env
+GOOGLE_API_KEY=your_gemini_api_key
+SECRET_KEY=your_long_random_jwt_secret
+WEATHER_API_KEY=your_openweathermap_api_key
+# Optional (falls back to local SQLite if omitted or unreachable):
+# DATABASE_URL=postgresql://user:password@host:5432/dbname
+```
 
-Example:
-
-GEMINI_API_KEY=your_gemini_api_key
-
-SUPABASE_URL=your_supabase_url
-
-SUPABASE_KEY=your_supabase_key
-
-WEATHER_API_KEY=your_weather_api_key
-Run the Backend
-
-Navigate to the backend folder and start the FastAPI server.
-
+### 3. Start Backend & Frontend
+```bash
+# Terminal 1: FastAPI backend (http://127.0.0.1:8000/docs)
 cd backend
-
 uvicorn app:app --reload
 
-The backend will run at:
-
-http://localhost:8000
-Run the Frontend
-
-Open a new terminal and navigate to the frontend folder.
-
+# Terminal 2: Streamlit frontend (http://localhost:8501)
 cd frontend
-
 streamlit run app.py
+```
 
-The application will open in your browser at:
-
-http://localhost:8501
-
-
-# Target Audience
-
-AI Farming Assistant is intended for:
-
-* Farmers seeking personalized agricultural recommendations and farming assistance.
-* Agricultural researchers and students exploring AI applications in agriculture.
-* Agricultural extension officers supporting farmers with technology-driven advisory services.
-* Developers interested in Generative AI, Retrieval-Augmented Generation (RAG), and AI-powered chatbot applications.
-* Educational institutions and organizations working on smart farming and precision agriculture solutions.
-
-# Conclusion
-
-AI Farming Assistant demonstrates the practical application of Generative AI in agriculture by integrating Google Gemini with a Retrieval-Augmented Generation pipeline. By combining farmer-specific information, agricultural knowledge, activity history, and weather conditions, the application delivers personalized, context-aware recommendations that help farmers make better-informed decisions.
+### 4. Run Tests
+```bash
+pytest tests/test_backend.py -v
+```
